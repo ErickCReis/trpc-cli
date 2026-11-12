@@ -3,6 +3,7 @@ import {inspect} from 'util'
 import * as v from 'valibot'
 import {expect, test} from 'vitest'
 import {createCli, TrpcCliMeta} from '../src/index.js'
+import {toJsonSchema as convertToJsonSchema} from '../src/json-schema.js'
 import {run, snapshotSerializer} from './test-run.js'
 
 expect.addSnapshotSerializer(snapshotSerializer)
@@ -48,7 +49,7 @@ test('enum input', async () => {
   expect(await run(router, ['foo', 'aa'])).toMatchInlineSnapshot(`""aa""`)
   await expect(run(router, ['foo', 'cc'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected ("aa" | "bb") but received "cc"
+      Caused by: CliValidationError: error: command-argument value 'cc' is invalid for argument 'string'. Invalid type: Expected ("aa" | "bb") but received "cc"
   `)
 })
 
@@ -62,7 +63,7 @@ test('number input', async () => {
   expect(await run(router, ['foo', '1'])).toMatchInlineSnapshot(`"1"`)
   await expect(run(router, ['foo', 'a'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CommanderError: error: command-argument value 'a' is invalid for argument 'number'. Invalid number: a
+      Caused by: CliValidationError: error: command-argument value 'a' is invalid for argument 'number'. Invalid type: Expected number but received "a"
   `)
 })
 
@@ -77,7 +78,7 @@ test('boolean input', async () => {
   expect(await run(router, ['foo', 'false'])).toMatchInlineSnapshot(`"false"`)
   await expect(run(router, ['foo', 'a'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected boolean but received "a"
+      Caused by: CliValidationError: error: command-argument value 'a' is invalid for argument 'boolean'. Invalid type: Expected boolean but received "a"
   `)
 })
 
@@ -123,7 +124,7 @@ test('literal input', async () => {
   expect(await run(router, ['foo', '2'])).toMatchInlineSnapshot(`"2"`)
   await expect(run(router, ['foo', '3'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected 2 but received 3
+      Caused by: CliValidationError: error: command-argument value '3' is invalid for argument 'number'. Invalid type: Expected 2 but received 3
   `)
 })
 
@@ -160,7 +161,7 @@ test('regex input', async () => {
   // i like this error message
   await expect(run(router, ['foo', 'goodbye xyz'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid format: Expected /hello/ but received "goodbye xyz"
+      Caused by: CliValidationError: error: command-argument value 'goodbye xyz' is invalid for argument 'value'. Invalid format: Expected /hello/ but received "goodbye xyz"
   `)
 })
 
@@ -186,7 +187,7 @@ test('tuple input', async () => {
   expect(await run(router, ['foo', 'hello', '123'])).toMatchInlineSnapshot(`"["hello",123]"`)
   await expect(run(router, ['foo', 'hello', 'not a number!'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CommanderError: error: command-argument value 'not a number!' is invalid for argument 'parameter_2'. Invalid number: not a number!
+      Caused by: CliValidationError: error: command-argument value 'not a number!' is invalid for argument 'parameter_2'. Invalid type: Expected number but received "not a number!"
   `)
 })
 
@@ -212,7 +213,7 @@ test('tuple input with flags', async () => {
   `)
   await expect(run(router, ['foo', 'hello', 'not a number!', '--foo', 'bar'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CommanderError: error: command-argument value 'not a number!' is invalid for argument 'parameter_2'. Invalid number: not a number!
+      Caused by: CliValidationError: error: command-argument value 'not a number!' is invalid for argument 'parameter_2'. Invalid type: Expected number but received "not a number!"
   `)
   await expect(run(router, ['foo', 'hello', 'not a number!'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
@@ -345,7 +346,7 @@ test('number array input', async () => {
 
   await expect(run(router, ['test', '1', 'bad'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected number but received "bad" → at [1]
+      Caused by: CliValidationError: error: command-argument value 'bad' is invalid for argument 'parameter_1'. Invalid type: Expected number but received "bad"
   `)
 })
 
@@ -358,7 +359,7 @@ test('number array input with constraints', async () => {
 
   await expect(run(router, ['foo', '1.2'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected number but received "1.2" → at [0]
+      Caused by: CliValidationError: error: command-argument value '1.2' is invalid for argument 'parameter_1'. Invalid integer: Received 1.2
   `)
 })
 
@@ -374,7 +375,7 @@ test('boolean array input', async () => {
 
   await expect(run(router, ['test', 'true', 'bad'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected boolean but received "bad" → at [1]
+      Caused by: CliValidationError: error: command-argument value 'bad' is invalid for argument 'parameter_1'. Invalid type: Expected boolean but received "bad"
   `)
 })
 
@@ -442,7 +443,7 @@ test('record input', async () => {
   expect(await run(router, ['test', '--json', '{"foo": 1}'])).toMatchInlineSnapshot(`"input: {"foo":1}"`)
   await expect(run(router, ['test', '--json', '{"foo": "x"}'])).rejects.toMatchInlineSnapshot(`
     CLI exited with code 1
-      Caused by: CliValidationError: ✖ Invalid type: Expected number but received "x" → at foo
+      Caused by: CliValidationError: error: option '--json <json>' argument '{"foo":"x"}' is invalid. Invalid type: Expected number but received "x" → at foo
   `)
 })
 
@@ -591,6 +592,172 @@ test('defaults and negations', async () => {
   )
 })
 // codegen:end
+
+test('alias via valibot metadata', async () => {
+  const router = t.router({
+    test: t.procedure
+      .input(
+        v.object({
+          foo: v.pipe(v.optional(v.string()), v.metadata({alias: 'f'})),
+          bar: v.optional(v.pipe(v.string(), v.metadata({alias: 'bb'}))),
+          abc: v.pipe(v.optional(v.string()), v.metadata({alias: '--something-else-entirely'})),
+        }),
+      )
+      .mutation(({input}) => JSON.stringify(input)),
+  })
+
+  expect(await run(router, ['test', '--foo', 'hello'])).toMatchInlineSnapshot(`"{"foo":"hello"}"`)
+  expect(await run(router, ['test', '-f', 'hello'])).toMatchInlineSnapshot(`"{"foo":"hello"}"`)
+  expect(await run(router, ['test', '--bar', 'hello'])).toMatchInlineSnapshot(`"{"bar":"hello"}"`)
+  expect(await run(router, ['test', '--bb', 'hello'])).toMatchInlineSnapshot(`"{"bar":"hello"}"`)
+  expect(await run(router, ['test', '--something-else-entirely', 'hello'])).toMatchInlineSnapshot(`"{"abc":"hello"}"`)
+})
+
+test('metadata inside a nullish valibot schema', () => {
+  const result = convertToJsonSchema(
+    v.nullish(
+      v.object({
+        foo: v.pipe(v.string(), v.metadata({alias: 'f'})),
+      }),
+    ),
+    {},
+  )
+
+  expect(result).toMatchObject({
+    success: true,
+    value: {
+      optional: true,
+      anyOf: [
+        {
+          type: 'object',
+          properties: {
+            foo: {type: 'string', alias: 'f'},
+          },
+          required: ['foo'],
+        },
+        {type: 'null'},
+      ],
+    },
+  })
+})
+
+test('positional via valibot metadata', async () => {
+  const router = t.router({
+    test: t.procedure
+      .input(
+        v.object({
+          foo: v.pipe(v.string(), v.metadata({positional: true})),
+          bar: v.optional(v.pipe(v.number(), v.metadata({positional: true}))),
+          abc: v.optional(v.string()),
+        }),
+      )
+      .mutation(({input}) => JSON.stringify(input)),
+  })
+
+  expect(await run(router, ['test', 'hello'])).toMatchInlineSnapshot(`"{"foo":"hello"}"`)
+  expect(await run(router, ['test', 'hello', '1'])).toMatchInlineSnapshot(`"{"foo":"hello","bar":1}"`)
+  expect(await run(router, ['test', 'hello', '1', '--abc', '2'])).toMatchInlineSnapshot(
+    `"{"foo":"hello","bar":1,"abc":"2"}"`,
+  )
+})
+
+test('merged positional via valibot metadata', async () => {
+  const router = t.router({
+    test: t.procedure
+      .input(
+        v.object({
+          foo: v.pipe(v.string(), v.metadata({positional: true})),
+          bar: v.optional(v.pipe(v.number(), v.metadata({positional: true}))),
+          abc: v.optional(v.string()),
+        }),
+      )
+      .input(
+        v.object({
+          hello: v.pipe(v.string(), v.metadata({positional: true})),
+        }),
+      )
+      .mutation(({input}) => JSON.stringify(input)),
+  })
+
+  expect(await run(router, ['test', 'ff', '1', 'hh'])).toMatchInlineSnapshot(`"{"foo":"ff","bar":1,"hello":"hh"}"`)
+})
+
+test('array positional via valibot metadata', async () => {
+  const router = t.router({
+    stringArray: t.procedure
+      .input(
+        v.object({
+          foo: v.pipe(v.array(v.string()), v.metadata({positional: true})),
+        }),
+      )
+      .mutation(({input}) => JSON.stringify(input)),
+    numberAndStringArray: t.procedure
+      .input(
+        v.object({
+          bar: v.pipe(v.number(), v.metadata({positional: true})),
+          foo: v.pipe(v.array(v.string()), v.metadata({positional: true})),
+        }),
+      )
+      .mutation(({input}) => JSON.stringify(input)),
+  })
+
+  expect(await run(router, ['string-array', 'hello', 'goodbye'])).toMatchInlineSnapshot(`"{"foo":["hello","goodbye"]}"`)
+  expect(await run(router, ['number-and-string-array', '123', 'hello', 'goodbye'])).toMatchInlineSnapshot(
+    `"{"bar":123,"foo":["hello","goodbye"]}"`,
+  )
+})
+
+test('hidden option via valibot metadata', async () => {
+  const router = t.router({
+    test: t.procedure
+      .input(
+        v.object({
+          visible: v.optional(v.string()),
+          secret: v.optional(v.pipe(v.string(), v.metadata({hidden: true}))),
+        }),
+      )
+      .mutation(({input}) => JSON.stringify(input)),
+  })
+
+  const help = await run(router, ['test', '--help'])
+  expect(help).toContain('--visible')
+  expect(help).not.toContain('--secret')
+
+  expect(await run(router, ['test', '--secret', 'shhh'])).toMatchInlineSnapshot(`"{"secret":"shhh"}"`)
+  expect(await run(router, ['test', '--visible', 'hi', '--secret', 'shhh'])).toMatchInlineSnapshot(
+    `"{"visible":"hi","secret":"shhh"}"`,
+  )
+})
+
+test('negatable boolean via valibot metadata', async () => {
+  const router = t.router({
+    test: t.procedure
+      .input(v.object({foo: v.pipe(v.boolean(), v.metadata({negatable: true}))}))
+      .query(({input}) => `${inspect(input)}`),
+  })
+
+  expect(await run(router, ['test', '--foo'])).toMatchInlineSnapshot(`"{ foo: true }"`)
+  expect(await run(router, ['test', '--no-foo'])).toMatchInlineSnapshot(`"{ foo: false }"`)
+  expect(await run(router, ['test', '--foo', 'true'])).toMatchInlineSnapshot(`"{ foo: true }"`)
+  expect(await run(router, ['test', '--foo', 'false'])).toMatchInlineSnapshot(`"{ foo: false }"`)
+})
+
+test('default negatable boolean can be disabled via valibot metadata', async () => {
+  const router = t.router({
+    test: t.procedure
+      .meta({negateBooleans: true})
+      .input(v.object({foo: v.boolean(), bar: v.pipe(v.boolean(), v.metadata({negatable: false}))}))
+      .query(({input}) => `${inspect(input)}`),
+  })
+
+  expect(await run(router, ['test', '--foo'])).toMatchInlineSnapshot(`"{ foo: true, bar: false }"`)
+  expect(await run(router, ['test', '--no-foo'])).toMatchInlineSnapshot(`"{ foo: false, bar: false }"`)
+  await expect(run(router, ['test', '--no-bar'])).rejects.toMatchInlineSnapshot(`
+    CLI exited with code 1
+      Caused by: CommanderError: error: unknown option '--no-bar'
+    (Did you mean one of --bar, --no-foo?)
+  `)
+})
 
 test('valibot schemas to JSON schema', async () => {
   const vtjs = await import('@valibot/to-json-schema')

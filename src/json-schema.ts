@@ -18,6 +18,33 @@ const capitaliseFromCamelCase = (camel: string) => {
 
 const capitalise = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1)
 
+/**
+ * zod 4's `toJSONSchema` (and arktype's `number.safe`) emit `minimum: Number.MIN_SAFE_INTEGER` / `maximum: Number.MAX_SAFE_INTEGER`
+ * for integer types. Those are implementation details of "safe integer", not constraints a user would care to see in `--help`.
+ */
+const isSafeIntegerBound = (key: string, value: unknown) => {
+  if (key === 'minimum' || key === 'exclusiveMinimum') return value === Number.MIN_SAFE_INTEGER
+  if (key === 'maximum' || key === 'exclusiveMaximum') return value === Number.MAX_SAFE_INTEGER
+  return false
+}
+
+/**
+ * `positive`, `non-negative` etc. read much better than `Exclusive minimum: 0` for the very common zero-bounded number types.
+ * Only used when there's no bound on the other side - `Minimum: 0; Maximum: 10` reads better as a range than `non-negative; Maximum: 10`.
+ */
+const signBoundWord = (schema: JSONSchema7, key: string, value: unknown) => {
+  if (value !== 0) return undefined
+  const hasRealBound = (k: 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum') =>
+    typeof schema[k] === 'number' && !isSafeIntegerBound(k, schema[k])
+  const hasMax = hasRealBound('maximum') || hasRealBound('exclusiveMaximum')
+  const hasMin = hasRealBound('minimum') || hasRealBound('exclusiveMinimum')
+  if (key === 'exclusiveMinimum' && !hasMax) return 'positive'
+  if (key === 'minimum' && !hasMax) return 'non-negative'
+  if (key === 'exclusiveMaximum' && !hasMin) return 'negative'
+  if (key === 'maximum' && !hasMin) return 'non-positive'
+  return undefined
+}
+
 export const flattenedProperties = (sch: JSONSchema7): Record<string, JSONSchema7> => {
   if ('properties' in sch) {
     return sch.properties as Record<string, JSONSchema7>
@@ -117,7 +144,7 @@ export const getDescription = (v: JSONSchema7, depth = 0): string => {
       if (k === 'default' || k === 'additionalProperties' || k === 'optional') return false
       if (k === 'type' && typeof vv === 'string') return depth > 0 // don't show type: string at depth 0, that's the default
       if (k.startsWith('$')) return false // helpers props to add on to a few different external library output formats
-      if (k === 'maximum' && vv === Number.MAX_SAFE_INTEGER) return false // zod adds this for `z.number().int().positive()`
+      if (isSafeIntegerBound(k, vv)) return false // zod 4 emits ±MAX_SAFE_INTEGER for `.int()`; carries no info for the user
       if (depth <= 1 && k === 'enum' && getEnumChoices(v)?.type === 'string_enum') return false // don't show Enum: ["a","b"], that's handled by commander's `choices`
       // don't show anyOf: [...] when it's enum choices handled by commander
       if (depth <= 1 && k === 'anyOf' && getEnumChoices(v)?.type === 'string_enum') return false
@@ -133,6 +160,8 @@ export const getDescription = (v: JSONSchema7, depth = 0): string => {
       if (k === 'type' && Array.isArray(vv)) return `type: ${vv.join(' or ')}`
       if (k === 'description' && i === 0) return String(vv)
       if (k === 'properties') return `Object (json formatted)`
+      const signWord = signBoundWord(v, k, vv)
+      if (signWord) return signWord
       if (typeof vv === 'object') return `${capitaliseFromCamelCase(k)}: ${JSON.stringify(vv)}`
       return `${capitaliseFromCamelCase(k)}: ${vv}`
     })
@@ -275,6 +304,142 @@ export function toJsonSchema(input: unknown, dependencies: Dependencies): Result
 
 // #region vendor specific stuff
 
+const valibotCliMetaKeys = ['alias', 'positional', 'hidden', 'negatable'] as const
+
+type ValibotCliMeta = Partial<Record<(typeof valibotCliMetaKeys)[number], unknown>>
+type ValibotGetMetadata = ((schema: unknown) => Record<string, unknown>) | undefined
+type ValibotSchemaLike = {
+  type?: unknown
+  wrapped?: unknown
+  entries?: unknown
+  item?: unknown
+  items?: unknown
+}
+type ValibotModule = {
+  object: (entries: {child: unknown}) => unknown
+  getMetadata?: unknown
+}
+
+// @valibot/to-json-schema does not include custom v.metadata(...) values, so copy over the CLI-specific fields
+// after conversion while preserving the JSON Schema shape emitted by the converter.
+const getValibotCliMeta = (getMetadata: ValibotGetMetadata, schema: unknown): ValibotCliMeta => {
+  if (!getMetadata || !schema) return {}
+
+  const metadata = getMetadata(schema)
+  const cliMeta: ValibotCliMeta = {}
+
+  for (const key of valibotCliMetaKeys) {
+    if (key in metadata) cliMeta[key] = metadata[key]
+  }
+
+  return cliMeta
+}
+
+const getValibotSchemaChain = (schema: unknown): unknown[] => {
+  const chain: unknown[] = []
+  const seen = new Set<unknown>()
+  let current = schema
+
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    chain.push(current)
+    seen.add(current)
+
+    const wrapped = (current as ValibotSchemaLike).wrapped
+    if (!wrapped) break
+    current = wrapped
+  }
+
+  return chain
+}
+
+const unwrapValibotSchema = (schema: unknown): unknown => {
+  return getValibotSchemaChain(schema).at(-1) ?? schema
+}
+
+const getDeepValibotCliMeta = (getMetadata: ValibotGetMetadata, schema: unknown): ValibotCliMeta => {
+  const cliMeta: ValibotCliMeta = {}
+  const chain = getValibotSchemaChain(schema)
+
+  for (let index = chain.length - 1; index >= 0; index--) {
+    Object.assign(cliMeta, getValibotCliMeta(getMetadata, chain[index]))
+  }
+
+  return cliMeta
+}
+
+const assignValibotCliMeta = (jsonSchema: JSONSchema7, cliMeta: ValibotCliMeta) => {
+  if (Object.keys(cliMeta).length > 0) Object.assign(jsonSchema, cliMeta)
+}
+
+const isEmptyNotSchema = (jsonSchema: JSONSchema7): boolean => {
+  const not = jsonSchema.not
+  return Object.keys(jsonSchema).length === 1 && !!not && typeof not === 'object' && Object.keys(not).length === 0
+}
+
+const primaryJsonSchemaShape = (jsonSchema: JSONSchema7): JSONSchema7 => {
+  if (Array.isArray(jsonSchema.anyOf)) {
+    const nonNot = jsonSchema.anyOf.find(subSchema => {
+      return subSchema && typeof subSchema === 'object' && !isEmptyNotSchema(subSchema)
+    })
+
+    if (nonNot && typeof nonNot === 'object') return {...jsonSchema, ...nonNot}
+  }
+
+  return jsonSchema
+}
+
+const applyValibotCliMetadata = (getMetadata: ValibotGetMetadata, schema: unknown, jsonSchema: JSONSchema7) => {
+  assignValibotCliMeta(jsonSchema, getDeepValibotCliMeta(getMetadata, schema))
+
+  const unwrapped = unwrapValibotSchema(schema) as ValibotSchemaLike
+  const shape = primaryJsonSchemaShape(jsonSchema)
+
+  if (unwrapped.type === 'object' && unwrapped.entries && typeof unwrapped.entries === 'object' && shape.properties) {
+    const required = Array.isArray(shape.required) ? new Set(shape.required) : null
+    for (const [key, entrySchema] of Object.entries(unwrapped.entries)) {
+      const propertyJson = shape.properties[key]
+      if (propertyJson && typeof propertyJson === 'object') {
+        if (required && !required.has(key)) Object.assign(propertyJson, {optional: true})
+        applyValibotCliMetadata(getMetadata, entrySchema, propertyJson)
+      }
+    }
+  }
+
+  if (unwrapped.type === 'array' && unwrapped.item) {
+    const itemsJson = shape.items
+    if (itemsJson && typeof itemsJson === 'object' && !Array.isArray(itemsJson)) {
+      applyValibotCliMetadata(getMetadata, unwrapped.item, itemsJson)
+    }
+  }
+
+  if (unwrapped.type === 'tuple' && Array.isArray(unwrapped.items)) {
+    const jsonTupleItems =
+      (shape as JSONSchema7 & {prefixItems?: JSONSchema7[]}).prefixItems ||
+      (Array.isArray(shape.items) ? shape.items : [])
+
+    unwrapped.items.forEach((itemSchema, index) => {
+      const itemJson = jsonTupleItems[index]
+      if (itemJson && typeof itemJson === 'object') applyValibotCliMetadata(getMetadata, itemSchema, itemJson)
+    })
+  }
+}
+
+const convertValibotToJsonSchema = (
+  input: unknown,
+  valibot: ValibotModule,
+  valibotToJsonSchema: (input: unknown, options?: {errorMode?: 'throw' | 'ignore' | 'warn'}) => JSONSchema7,
+) => {
+  const parent = valibotToJsonSchema(valibot.object({child: input}), {
+    errorMode: 'ignore',
+  })
+  const child = parent.properties!.child as JSONSchema7
+  const result = parent.required?.length === 0 ? Object.assign(child, {optional: true}) : child
+  const getMetadata =
+    typeof valibot.getMetadata === 'function' ? (valibot.getMetadata as ValibotGetMetadata) : undefined
+  applyValibotCliMetadata(getMetadata, input, result)
+  return result
+}
+
 /** `Record<standard-schema vendor id, function that converts the input to JSON schema>` */
 const getJsonSchemaConverters = (dependencies: Dependencies) => {
   return {
@@ -324,11 +489,11 @@ const getJsonSchemaConverters = (dependencies: Dependencies) => {
         return valibotToJsonSchema(input as never)
       }
       const v = getModule(valibotOrError)
-      const parent = valibotToJsonSchema(v.object({child: input as import('valibot').StringSchema<undefined>}), {
-        errorMode: 'ignore',
-      })
-      const child = parent.properties!.child as JSONSchema7
-      return parent.required?.length === 0 ? Object.assign(child, {optional: true}) : child
+      return convertValibotToJsonSchema(
+        input,
+        v as ValibotModule,
+        valibotToJsonSchema as (input: unknown, options?: {errorMode?: 'throw' | 'ignore' | 'warn'}) => JSONSchema7,
+      )
     },
     effect: (input: unknown) => {
       const effect = dependencies.effect || getModule(effectOrError)
